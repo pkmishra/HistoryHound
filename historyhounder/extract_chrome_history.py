@@ -40,18 +40,34 @@ def get_browser_paths():
 BROWSER_PATHS = get_browser_paths()
 
 def available_browsers():
+    """
+    Detect available browsers using MCPConfig.
+
+    Uses centralized config logic with:
+    - Chrome profile fallback (Default → Profile *)
+    - Deterministic glob selection
+    - Consistent behavior across CLI and MCP tools
+    """
+    from historyhounder.mcp.config import MCPConfig
+
+    config = MCPConfig()
     browsers = {}
-    for name, path in BROWSER_PATHS.items():
-        if name == 'firefox':
-            # Firefox can have multiple profiles
-            if os.path.exists(path):
-                for profile in os.listdir(path):
-                    hist_path = os.path.join(path, profile, 'places.sqlite')
-                    if os.path.exists(hist_path):
-                        browsers[f'firefox:{profile}'] = hist_path
-        else:
-            if os.path.exists(path):
-                browsers[name] = path
+
+    # Get supported browsers for this platform
+    platform_key = platform.system().lower()
+    if platform_key == "windows":
+        platform_key = "win32"
+    elif platform_key not in ("darwin", "linux"):
+        platform_key = "linux"
+
+    if platform_key not in config.browser_paths:
+        return browsers
+
+    for browser_name in config.browser_paths[platform_key]:
+        path = config.get_browser_path(browser_name)
+        if path:
+            browsers[browser_name] = path
+
     return browsers
 
 def chrome_time_to_datetime(chrome_time):

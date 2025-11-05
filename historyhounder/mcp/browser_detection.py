@@ -31,17 +31,19 @@ def get_platform_key() -> str:
         return "linux"
 
 
-def expand_browser_path(path: str) -> List[str]:
-    """Expand a browser path pattern to actual file paths."""
-    expanded_path = os.path.expanduser(path)
-    
-    if "*" in expanded_path:
-        # Handle glob patterns (like Firefox profiles)
-        matches = glob.glob(expanded_path)
-        return [match for match in matches if os.path.isfile(match)]
-    else:
-        # Single file path
-        return [expanded_path] if os.path.isfile(expanded_path) else []
+def expand_browser_path(browser_name: str) -> List[str]:
+    """
+    Get browser history path using centralized config logic.
+
+    Uses MCPConfig.get_browser_path() which handles:
+    - Chrome profile fallback (Default → Profile *)
+    - Deterministic glob selection
+    - Existence verification
+    """
+    path = config.get_browser_path(browser_name)
+    if path is None:
+        return []
+    return [path] if os.path.isfile(path) else []
 
 
 def validate_sqlite_file(file_path: str) -> bool:
@@ -68,29 +70,30 @@ def validate_sqlite_file(file_path: str) -> bool:
 def get_browser_info(browser_name: str) -> Optional[SupportedBrowser]:
     """Get information about a specific browser installation."""
     platform_key = get_platform_key()
-    
+
     if platform_key not in config.browser_paths:
         return None
-        
+
     if browser_name not in config.browser_paths[platform_key]:
         return None
-        
-    path_pattern = config.browser_paths[platform_key][browser_name]
-    expanded_paths = expand_browser_path(path_pattern)
-    
+
+    expanded_paths = expand_browser_path(browser_name)
+
     if not expanded_paths:
+        # Get original pattern for error reporting
+        path_pattern = config.browser_paths[platform_key][browser_name]
         return SupportedBrowser(
             name=browser_name,
             path=path_pattern,
             exists=False,
             accessible=False
         )
-    
-    # Use the first valid path found
+
+    # Use the first valid path found (config handles selection)
     file_path = expanded_paths[0]
     exists = os.path.isfile(file_path)
     accessible = validate_sqlite_file(file_path) if exists else False
-    
+
     return SupportedBrowser(
         name=browser_name,
         path=file_path,

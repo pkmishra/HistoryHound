@@ -72,25 +72,63 @@ class MCPConfig(BaseModel):
     
     def get_browser_path(self, browser: str) -> Optional[str]:
         """Get the history file path for a specific browser on current platform."""
+        import glob
+
         system = platform.system().lower()
         platform_key = "darwin" if system == "darwin" else "win32" if system == "windows" else "linux"
-        
+
         if platform_key not in self.browser_paths:
             return None
-            
+
         if browser not in self.browser_paths[platform_key]:
             return None
-            
+
         path = self.browser_paths[platform_key][browser]
         expanded_path = os.path.expanduser(path)
-        
-        # Handle glob patterns (like Firefox profiles)
+
+        # Special handling for Chrome: try Default first, then fall back to Profile * and Guest Profile
+        if browser == "chrome":
+            # Try Default profile first (most common case - ~90% of users)
+            if os.path.exists(expanded_path):
+                return expanded_path
+
+            # Fallback: search for Profile */History and Guest Profile/History
+            base_dir = os.path.dirname(os.path.dirname(expanded_path))
+
+            # Search for numbered profiles (Profile 1, Profile 2, etc.)
+            profile_glob = os.path.join(base_dir, "Profile *", "History")
+            matches = glob.glob(profile_glob)
+
+            # Add Guest Profile if it exists
+            guest_path = os.path.join(base_dir, "Guest Profile", "History")
+            if os.path.exists(guest_path) and guest_path not in matches:
+                matches.append(guest_path)
+
+            if matches:
+                # Deterministic: sort by mtime (most recently used profile)
+                try:
+                    matches.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+                except OSError:
+                    # Fall back to alphabetical if mtime fails
+                    matches.sort()
+                return matches[0]
+
+            return None  # No Default, no Profile *, no Guest Profile found
+
+        # Handle glob patterns (Firefox, etc.)
         if "*" in expanded_path:
-            import glob
             matches = glob.glob(expanded_path)
-            return matches[0] if matches else None
-            
-        return expanded_path
+            if not matches:
+                return None
+            # Deterministic: sort alphabetically
+            matches.sort()
+            return matches[0]
+
+        # Non-glob path: verify existence before returning
+        if os.path.exists(expanded_path):
+            return expanded_path
+
+        return None
     
     def get_supported_browsers(self) -> List[str]:
         """Get list of browsers supported on current platform."""
