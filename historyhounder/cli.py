@@ -5,7 +5,9 @@ Command-line interface for HistoryHounder functionality
 """
 
 import argparse
+import logging
 import sys
+import traceback
 from pathlib import Path
 
 # Add the parent directory to Python path
@@ -23,6 +25,30 @@ try:
 except ImportError as e:
     print(f"Warning: Some dependencies not available: {e}")
     DEPENDENCIES_AVAILABLE = False
+
+# Exit codes
+EXIT_OK = 0
+EXIT_INVALID_ARGS = 2
+EXIT_IMPORT_ERROR = 3
+EXIT_INTERRUPTED = 130  # SIGINT convention
+
+# Module logger
+logger = logging.getLogger("historyhounder.cli")
+
+
+def validate_port(value: str) -> int:
+    """Validate port number is in valid range"""
+    ivalue = int(value)
+    if not 1 <= ivalue <= 65535:
+        raise argparse.ArgumentTypeError("Port must be 1-65535")
+    return ivalue
+
+
+def validate_host(value: str) -> str:
+    """Validate host parameter (permissive, let bind-time errors surface)"""
+    if not value or len(value) > 255:
+        raise argparse.ArgumentTypeError("Host must be non-empty and < 256 chars")
+    return value
 
 
 def main():
@@ -66,13 +92,15 @@ Examples:
     
     # Server command
     server_parser = subparsers.add_parser('server', help='Start backend server for browser extension')
-    server_parser.add_argument('--port', type=int, default=8080, help='Port to run server on')
-    server_parser.add_argument('--host', type=str, default='localhost', help='Host to bind server to')
+    server_parser.add_argument('--port', type=validate_port, default=8080, help='Port to run server on')
+    server_parser.add_argument('--host', type=validate_host, default='localhost', help='Host to bind server to')
     
     # MCP Server command
     mcp_parser = subparsers.add_parser('mcp-server', help='Start MCP server for AI model access')
-    mcp_parser.add_argument('--port', type=int, default=8081, help='Port to run MCP server on')
-    mcp_parser.add_argument('--host', type=str, default='localhost', help='Host to bind MCP server to')
+    mcp_parser.add_argument('--stdio', action='store_true', help='Use stdio transport for MCP clients (e.g., Claude Desktop)')
+    mcp_parser.add_argument('--http', action='store_true', help='Use HTTP transport (default, for debugging)')
+    mcp_parser.add_argument('--port', type=validate_port, default=8081, help='Port to run MCP server on (HTTP mode)')
+    mcp_parser.add_argument('--host', type=validate_host, default='localhost', help='Host to bind MCP server to (HTTP mode)')
     
 
     
@@ -104,10 +132,16 @@ Examples:
         elif args.command == 'browsers':
             handle_browsers(args)
     except KeyboardInterrupt:
-        print("\nOperation cancelled by user")
-        sys.exit(1)
+        print("", file=sys.stderr)
+        sys.exit(EXIT_INTERRUPTED)
     except Exception as e:
-        print(f"Error: {e}")
+        # Generic user-facing message (prevent information disclosure)
+        print("❌ Error executing command. Check logs for details.", file=sys.stderr)
+        # Detailed error to logger with full traceback
+        logger.error("Command '%s' failed: %s\n%s",
+                     args.command if hasattr(args, 'command') else 'unknown',
+                     str(e),
+                     traceback.format_exc())
         sys.exit(1)
 
 
@@ -246,45 +280,90 @@ def handle_server(args):
 def handle_browsers(args):
     """Handle browsers command"""
     print("🌐 Available browsers:")
-    
+
     browsers = available_browsers()
     if not browsers:
         print("❌ No browsers found")
         return
-    
-    for browser_name, browser_info in browsers.items():
-        if browser_info:
-            print(f"✅ {browser_name}: {browser_info.get('path', 'Path not found')}")
+
+    for browser_name, browser_path in browsers.items():
+        if browser_path:
+            print(f"✅ {browser_name}: {browser_path}")
         else:
             print(f"❌ {browser_name}: Not available")
 
 
 def handle_mcp_server(args):
     """Handle MCP server command"""
-    print("🚀 Starting HistoryHounder FastMCP Server...")
-    print(f"📍 FastMCP Server will be available at: http://{args.host}:{args.port}/mcp/")
-    print("🤖 AI models can connect to this server for browser history access")
-    print("📖 Available FastMCP Tools:")
-    print("   get_browser_history_tool     - Retrieve browser history with filtering")
-    print("   get_history_statistics_tool  - Get history statistics and analytics")
-    print("   list_supported_browsers_tool - List available browsers and their status")
-    print("\nPress Ctrl+C to stop the server")
-    
     try:
-        import asyncio
+        # Determine transport mode (default: HTTP for backwards compatibility)
+        # Use stdio only when explicitly requested via --stdio flag
+
+        if args.http and args.stdio:
+            print("❌ Cannot use both --http and --stdio flags", file=sys.stderr)
+            sys.exit(EXIT_INVALID_ARGS)
+
+        use_http = not args.stdio  # Default to HTTP unless --stdio specified
+
+        # Warn if port/host specified but using stdio mode
+        if args.stdio and (args.port != 8081 or args.host != 'localhost'):
+            print("⚠️  Warning: --port and --host are ignored in stdio mode", file=sys.stderr)
+
+        # Suppress logging for stdio mode to keep channel clean
+        if not use_http:
+            import os
+            # Set env var before any imports that might use it
+            os.environ.setdefault('FASTMCP_LOG_LEVEL', 'CRITICAL')
+            # Disable all logging by configuring before FastMCP initializes
+            logging.basicConfig(level=logging.CRITICAL, handlers=[logging.NullHandler()])
+            # Suppress specific loggers
+            for name in ('fastmcp', 'mcp', 'mcp.server'):
+                logging.getLogger(name).setLevel(logging.CRITICAL)
+
         from historyhounder.mcp.server import create_mcp_server
-        
+
         # Create FastMCP server
         mcp_server = create_mcp_server()
-        
-        # Start FastMCP server
-        asyncio.run(mcp_server.run_http_async(host=args.host, port=args.port))
-        
+
+        if use_http:
+            # HTTP mode (default)
+            import asyncio
+            print("🚀 Starting HistoryHounder FastMCP Server...", file=sys.stderr)
+            print(f"📍 Server available at http://{args.host}:{args.port}/mcp/", file=sys.stderr)
+            print("🤖 AI models can connect to this server for browser history access", file=sys.stderr)
+            print("📖 Available FastMCP Tools:", file=sys.stderr)
+            print("   get_browser_history_tool     - Retrieve browser history with filtering", file=sys.stderr)
+            print("   get_history_statistics_tool  - Get history statistics and analytics", file=sys.stderr)
+            print("   list_supported_browsers_tool - List available browsers and their status", file=sys.stderr)
+            print("\nPress Ctrl+C to stop the server", file=sys.stderr)
+            asyncio.run(mcp_server.run_http_async(host=args.host, port=args.port))
+        else:
+            # Stdio mode (for MCP clients like Claude Desktop)
+            # Validate stdin/stdout are available
+            if not sys.stdin or sys.stdin.closed or not sys.stdout or sys.stdout.closed:
+                print("❌ stdio mode requires stdin and stdout", file=sys.stderr)
+                sys.exit(EXIT_INVALID_ARGS)
+            # Don't print to stdout/stderr - it interferes with stdio MCP protocol
+            mcp_server.run(transport="stdio", show_banner=False)
+
     except ImportError as e:
-        print(f"❌ FastMCP Server requires additional dependencies: {e}")
-        print("Please install: pip install fastmcp")
+        print("❌ FastMCP Server requires additional dependencies", file=sys.stderr)
+        print("Please install: pip install fastmcp", file=sys.stderr)
+        logger.error("Missing dependency: %s\n%s", e, traceback.format_exc())
+        sys.exit(EXIT_IMPORT_ERROR)
+    except KeyboardInterrupt:
+        sys.exit(EXIT_INTERRUPTED)
     except Exception as e:
-        print(f"❌ Failed to start FastMCP server: {e}")
+        import asyncio
+        # Normal async cancellation
+        if isinstance(e, asyncio.CancelledError):
+            sys.exit(EXIT_OK)
+        # Generic user-facing message, detailed error to logs
+        msg = "❌ Failed to start FastMCP server. See logs for details."
+        if use_http:
+            print(msg, file=sys.stderr)
+        logger.error("MCP startup failed:\n%s", traceback.format_exc())
+        sys.exit(1)
 
 
 if __name__ == "__main__":

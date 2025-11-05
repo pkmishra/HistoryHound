@@ -85,8 +85,13 @@ HistoryHounder includes a **Model Context Protocol (MCP) server** that allows AI
 
 ### **Starting the MCP Server**
 
+The MCP server supports two transport modes:
+
+#### **HTTP Mode (Default)**
+For interactive debugging and testing. HTTP server listens on specified port.
+
 ```bash
-# Start MCP server on default port (8081)
+# Start on default port (8081)
 uv run python -m historyhounder.cli mcp-server
 
 # Start on custom port
@@ -95,6 +100,36 @@ uv run python -m historyhounder.cli mcp-server --port 8087
 # Start on specific host and port
 uv run python -m historyhounder.cli mcp-server --host 0.0.0.0 --port 8087
 ```
+
+**Note**: HTTP mode prints status messages to stderr to keep stdout clean.
+
+#### **Stdio Mode (Claude Desktop)**
+For MCP clients like Claude Desktop that communicate via stdin/stdout.
+
+```bash
+# Start in stdio mode
+uv run python -m historyhounder.cli mcp-server --stdio
+```
+
+**Claude Desktop Configuration:**
+Add to your Claude Desktop config file:
+
+```json
+{
+  "mcpServers": {
+    "historyhounder": {
+      "command": "uv",
+      "args": ["run", "python", "-m", "historyhounder.cli", "mcp-server", "--stdio"]
+    }
+  }
+}
+```
+
+**Exit Codes:**
+- `0`: Success
+- `2`: Invalid arguments
+- `3`: Missing dependencies (need `pip install fastmcp`)
+- `130`: Interrupted (Ctrl+C)
 
 ### **AI Model Integration Examples**
 
